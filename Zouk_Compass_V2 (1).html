@@ -576,7 +576,7 @@ details.dq[open] summary{border-radius:var(--r-sm) var(--r-sm) 0 0}
     <div class="masthead">
       <div class="brandmark">
         <div class="dot">Z</div>
-        <div><h1>Zouk Compass V2</h1><div id="buildTag" style="font-size:10px;color:var(--muted);margin-top:1px" title="If this does not match the latest build number I gave you, your browser is showing a cached copy - press Ctrl+F5">build 36 · data to 2 Dec</div></div>
+        <div><h1>Zouk Compass V2</h1><div id="buildTag" style="font-size:10px;color:var(--muted);margin-top:1px" title="If this does not match the latest build number I gave you, your browser is showing a cached copy - press Ctrl+F5">build 38 · data to 2 Dec</div></div>
       </div>
       <nav class="snav" id="snav"></nav>
     </div>
@@ -2595,7 +2595,7 @@ function sheetFromAnomalies(anomalies) {
 /* A short context sheet placed first in every export - which tab, which filters were
    applied, which date range, how many rows - so a file opened weeks later (or forwarded
    to someone who wasn't looking at the dashboard) is still self-explanatory. */
-function sheetFromFilterSummary(id, rowCount) {
+function sheetFromFilterSummary(id, rowCount, mode) {
   const title = (SECTIONS.find(s => s[0] === id) || [, id])[1];
   const rows = [["Report", title], ["Generated", new Date().toString()]];
   if (DATA.daily && ST.dFrom && ST.dTo) {
@@ -2604,6 +2604,7 @@ function sheetFromFilterSummary(id, rowCount) {
   } else {
     rows.push(["Date range", fmtDay(DATA.windowStart) + " to " + fmtDay(DATA.windowEnd)]);
   }
+  rows.push(["Comparison view", EXPORT_MODES[mode || "custom"].name + (mode && mode !== "custom" ? " (extra sheet added next to each table)" : "")]);
   rows.push(["Rows in this export", rowCount + " (of " + DATA.recs.length + " total ad-day rows in the file)"]);
   rows.push(["", ""]);
   rows.push(["Filters applied", ""]);
@@ -2623,7 +2624,8 @@ function sheetFromFilterSummary(id, rowCount) {
   return ws;
 }
 
-function exportTab(id) {
+function doExport(id, mode) {
+  mode = mode || "custom";
   if (typeof XLSX === "undefined") { alert("Export isn't available - the spreadsheet library failed to load with this page."); return; }
   const wb = XLSX.utils.book_new();
   const used = [];
@@ -2653,18 +2655,125 @@ function exportTab(id) {
   } else {
     (EXPORT_TABLE_MAP[id] || []).forEach(({ id: tid, name }) => {
       const t = EXPORT_TABLES[tid];
-      if (t && t.rows.length) { rowCount += t.rows.length; dataSheets.push([name, sheetFromCols(t.cols, t.rows, t.total, t.totalLabel)]); }
+      if (t && t.rows.length) {
+        rowCount += t.rows.length; dataSheets.push([name, sheetFromCols(t.cols, t.rows, t.total, t.totalLabel)]);
+        if (mode !== "custom") { const tw = sheetFromTrend(t, mode); if (tw) dataSheets.push([name + " " + EXPORT_MODES[mode].short, tw]); }
+      }
     });
   }
 
   if (!dataSheets.length) { alert("Nothing to export - no rows match the current filters on this tab."); return; }
 
-  addSheet("Filters", sheetFromFilterSummary(id, rowCount));
+  addSheet("Filters", sheetFromFilterSummary(id, rowCount, mode));
   dataSheets.forEach(([name, ws]) => addSheet(name, ws));
 
   const label = ((SECTIONS.find(s => s[0] === id) || [, id])[1] || id).replace(/[^A-Za-z0-9]+/g, "");
   const stamp = new Date().toISOString().slice(0, 10);
-  XLSX.writeFile(wb, `ZoukCompass_${label}_${stamp}.xlsx`);
+  XLSX.writeFile(wb, `ZoukCompass_${label}${mode !== "custom" ? "_" + EXPORT_MODES[mode].short : ""}_${stamp}.xlsx`);
+}
+
+
+/* ---------- export view: Custom date (default) / MoM / WoW / DoD ----------
+   Custom date = the table exactly as on screen for the selected dates (unchanged behaviour).
+   MoM / WoW / DoD keep that same sheet and ADD one more next to it: every row of the table with
+   Spend, Revenue and ROAS split by calendar month / Monday-Sunday week / day inside the selected
+   dates, plus the change of the latest bucket against the one before it. */
+const EXPORT_MODES = {
+  custom: { name: "Custom date", short: "Custom", desc: "The selected dates as one block - exactly what is on screen." },
+  mom:    { name: "MoM - month over month", short: "MoM", desc: "Spend, Revenue and ROAS for each calendar month in the selected dates, side by side." },
+  wow:    { name: "WoW - week over week", short: "WoW", desc: "Same, for each week (Monday to Sunday) in the selected dates." },
+  dod:    { name: "DoD - day over day", short: "DoD", desc: "Same, for each single day in the selected dates." }
+};
+function exportBuckets(mode) {
+  const days = DATA.days.filter(d => (!ST.dFrom || d >= ST.dFrom) && (!ST.dTo || d <= ST.dTo));
+  const keyOf = d => {
+    if (mode === "mom") return d.slice(0, 7);
+    if (mode === "wow") { const t = new Date(d + "T00:00:00Z"); const dow = (t.getUTCDay() + 6) % 7; t.setUTCDate(t.getUTCDate() - dow); return t.toISOString().slice(0, 10); }
+    return d;
+  };
+  const map = new Map();
+  days.forEach(d => { const k = keyOf(d); if (!map.has(k)) map.set(k, []); map.get(k).push(d); });
+  const list = Array.from(map.entries()).sort((a, b) => a[0] < b[0] ? -1 : 1).map(([k, ds]) => {
+    const first = ds[0], last = ds[ds.length - 1];
+    let label;
+    if (mode === "dod") label = fmtShort(first);
+    else if (mode === "wow") label = fmtShort(first) + " - " + fmtShort(last);
+    else { const t = first.split("-"); label = MON[+t[1] - 1] + " " + t[0] + (ds.length < new Date(Date.UTC(+t[0], +t[1], 0)).getUTCDate() ? " (" + ds.length + "d)" : ""); }
+    return { key: k, label, n: ds.length };
+  });
+  return { list, keyOf };
+}
+function sheetFromTrend(t, mode) {
+  if (!DATA.daily) return null;
+  const { list, keyOf } = exportBuckets(mode);
+  if (!list.length) return null;
+  const recsOf = r => r.rows ? r.rows : (r.rowsAll ? r.rowsAll : (r.rec ? [r.rec] : []));
+  const calc = recs => {
+    const m = new Map(); list.forEach(b => m.set(b.key, { s: 0, r: 0 }));
+    recs.forEach(x => { if (!x.dStart) return; const b = m.get(keyOf(x.dStart)); if (b) { b.s += x.spend; b.r += x.revenue; } });
+    return list.map(b => m.get(b.key));
+  };
+  const nb = list.length, hasChg = nb > 1;
+  const head1 = [t.cols[0].label], head2 = [""];
+  ["Spend", "Revenue", "ROAS"].forEach(n => list.forEach((b, i) => { head1.push(i === 0 ? n : ""); head2.push(b.label); }));
+  if (hasChg) { head1.push("Latest vs previous (per-day basis)", "", ""); head2.push("Spend %", "Revenue %", "ROAS change"); }
+  const line = (label, recs) => {
+    const v = calc(recs), row = [label];
+    v.forEach(x => row.push(x.s)); v.forEach(x => row.push(x.r)); v.forEach(x => row.push(x.s > 0 ? x.r / x.s : ""));
+    if (hasChg) {
+      const a = v[nb - 1], p = v[nb - 2];
+      const la = list[nb - 1].n, lp = list[nb - 2].n;
+      row.push(p.s > 0 ? (a.s / la) / (p.s / lp) - 1 : "", p.r > 0 ? (a.r / la) / (p.r / lp) - 1 : "",
+               (a.s > 0 && p.s > 0) ? a.r / a.s - p.r / p.s : "");
+    }
+    return row;
+  };
+  const body = [];
+  const allRecs = t.rows.flatMap(recsOf);
+  body.push(line("Total (" + t.rows.length + " rows)", allRecs));
+  t.rows.forEach(r => { const c = xlCell(t.cols[0], r); body.push(line(String(c.v), recsOf(r))); });
+  const ws = XLSX.utils.aoa_to_sheet([head1, head2, ...body]);
+  const pct0 = 1 + 3 * nb;
+  body.forEach((row, ri) => row.forEach((val, ci) => {
+    if (ci === 0 || typeof val !== "number") return;
+    const ref = XLSX.utils.encode_cell({ r: ri + 2, c: ci });
+    if (!ws[ref]) return;
+    ws[ref].t = "n";
+    if (hasChg && ci >= pct0 && ci < pct0 + 2) ws[ref].z = "0.0%";
+    else if (ci >= 1 + 2 * nb) ws[ref].z = "0.00";
+    else ws[ref].z = "#,##0";
+  }));
+  ws["!cols"] = [{ wch: 40 }].concat(Array.from({ length: 3 * nb + (hasChg ? 3 : 0) }, () => ({ wch: 13 })));
+  ws["!freeze"] = { xSplit: 1, ySplit: 2 };
+  return ws;
+}
+function exportTab(id) {
+  const trendOK = DATA.daily && id !== "s8" && id !== "s9";
+  const old = document.getElementById("expDlg"); if (old) old.remove();
+  const rangeTxt = (DATA.daily && ST.dFrom && ST.dTo) ? fmtDay(ST.dFrom) + " to " + fmtDay(ST.dTo) : fmtDay(DATA.windowStart) + " to " + fmtDay(DATA.windowEnd);
+  const ov = document.createElement("div"); ov.id = "expDlg";
+  ov.style.cssText = "position:fixed;inset:0;background:rgba(20,22,28,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px";
+  ov.innerHTML = `<div role="dialog" aria-label="Export options" style="background:var(--card);color:var(--ink);border:1px solid var(--border-2);border-radius:12px;max-width:440px;width:100%;padding:18px 20px;box-shadow:0 12px 40px rgba(0,0,0,.25)">
+    <div style="font-size:15px;font-weight:600">Export to Excel</div>
+    <div style="font-size:12px;color:var(--ink-2);margin:3px 0 12px">Dates: ${esc(rangeTxt)}. Filters on screen apply.</div>
+    ${Object.entries(EXPORT_MODES).map(([k, m], i) => {
+      const dis = k !== "custom" && !trendOK;
+      return `<label style="display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;${dis ? "opacity:.45;" : "cursor:pointer;"}">
+        <input type="radio" name="expMode" value="${k}" ${k === "custom" ? "checked" : ""} ${dis ? "disabled" : ""} style="margin-top:3px;accent-color:var(--accent)">
+        <span><b style="font-size:13px">${i + 1}. ${m.name}${k === "custom" ? " (default)" : ""}</b><br><span style="font-size:12px;color:var(--ink-2)">${m.desc}</span></span></label>`; }).join("")}
+    ${trendOK ? "" : `<div style="font-size:11px;color:var(--muted);margin:2px 0 6px">MoM / WoW / DoD need day-level data and are not available for this tab.</div>`}
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px">
+      <button type="button" class="btn" id="expCancel">Cancel</button>
+      <button type="button" class="btn primary" id="expGo">⬇ Download</button></div></div>`;
+  document.body.appendChild(ov);
+  const close = () => ov.remove();
+  ov.addEventListener("click", e => { if (e.target === ov) close(); });
+  document.getElementById("expCancel").onclick = close;
+  document.getElementById("expGo").onclick = () => {
+    const m = (ov.querySelector('input[name="expMode"]:checked') || {}).value || "custom";
+    close(); doExport(id, m);
+  };
+  document.addEventListener("keydown", function esc1(e) { if (e.key === "Escape") { close(); document.removeEventListener("keydown", esc1); } });
 }
 
 /* ---------- keeps the table header (and pinned total row) stuck right below the
